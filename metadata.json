@@ -1,0 +1,5 @@
+{
+  "name": "AI Camera Dashboard",
+  "description": "Smart IP Camera management dashboard for face tracking, behavior analysis, and automated attendance.",
+  "requestFramePermissions": []
+}
