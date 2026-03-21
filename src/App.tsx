@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 // @ts-ignore
 import * as faceapi from 'face-api.js';
+import * as tf from '@tensorflow/tfjs';
+import * as cocoSsd from '@tensorflow-models/coco-ssd';
 import { 
   LayoutDashboard, Video, Users, TriangleAlert, Settings, Bell, Search, Activity, Camera, Clock, UserCheck, UserCog, Cctv
 } from 'lucide-react';
@@ -44,10 +46,37 @@ const CameraFeed = ({ name, status, id, streamUrl }: { name: string, status: 'ac
   const [isWebcamActive, setIsWebcamActive] = useState(false);
   const [modelsLoaded, setModelsLoaded] = useState(false);
   const [faceBox, setFaceBox] = useState<{ x: number, y: number, width: number, height: number } | null>(null);
+  const [objectBoxes, setObjectBoxes] = useState<any[]>([]);
+  const cocoModelRef = useRef<cocoSsd.ObjectDetection | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Load face-api models
+  const translateClass = (cls: string) => {
+    const dict: Record<string, string> = {
+      person: 'NGƯỜI',
+      backpack: 'BALO',
+      handbag: 'TÚI XÁCH',
+      umbrella: 'Ô/DÙ',
+      'cell phone': 'ĐIỆN THOẠI',
+      laptop: 'LAPTOP',
+      bottle: 'CHAI NƯỚC',
+      cup: 'CỐC',
+      chair: 'GHẾ',
+      book: 'SÁCH',
+      clock: 'ĐỒNG HỒ',
+      tie: 'CÀ VẠT',
+      glasses: 'KÍNH',
+      car: 'Ô TÔ',
+      motorcycle: 'XE MÁY',
+      bicycle: 'XE ĐẠP',
+      tv: 'MÀN HÌNH',
+      mouse: 'CHUỘT',
+      keyboard: 'BÀN PHÍM'
+    };
+    return dict[cls] || cls.toUpperCase();
+  };
+
+  // Load face-api & coco-ssd models
   useEffect(() => {
     const loadModels = async () => {
       try {
@@ -55,10 +84,13 @@ const CameraFeed = ({ name, status, id, streamUrl }: { name: string, status: 'ac
         const MODEL_URL = 'https://justadudewhohacks.github.io/face-api.js/models';
         await Promise.all([
           faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+          tf.ready().then(() => cocoSsd.load()).then(model => {
+            cocoModelRef.current = model;
+          })
         ]);
         setModelsLoaded(true);
       } catch (e) {
-        console.error("Failed to load face-api models", e);
+        console.error("Failed to load AI models", e);
       }
     };
     loadModels();
@@ -91,6 +123,7 @@ const CameraFeed = ({ name, status, id, streamUrl }: { name: string, status: 'ac
         clearInterval(detectionInterval);
       }
       setFaceBox(null);
+      setObjectBoxes([]);
     };
   }, [isWebcamActive, status]);
 
@@ -99,50 +132,50 @@ const CameraFeed = ({ name, status, id, streamUrl }: { name: string, status: 'ac
 
     const video = videoRef.current;
     
-    const detectFace = async () => {
+    const detectFrames = async () => {
       if (!video || video.paused || video.ended) return;
       
       try {
-        const detection = await faceapi.detectSingleFace(
-          video, 
-          new faceapi.TinyFaceDetectorOptions({ inputSize: 160, scoreThreshold: 0.3 })
-        );
+        const [faceDetection, objectDetections] = await Promise.all([
+          faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 160, scoreThreshold: 0.3 })),
+          cocoModelRef.current ? cocoModelRef.current.detect(video) : Promise.resolve([])
+        ]);
 
-        if (detection) {
-          // Get the video element's actual rendered dimensions
-          const videoWidth = video.videoWidth;
-          const videoHeight = video.videoHeight;
-          const containerWidth = video.clientWidth;
-          const containerHeight = video.clientHeight;
+        // Get the video element's actual rendered dimensions
+        const videoWidth = video.videoWidth;
+        const videoHeight = video.videoHeight;
+        const containerWidth = video.clientWidth;
+        const containerHeight = video.clientHeight;
 
-          // Calculate scale to map from video resolution to container size
-          const scaleX = containerWidth / videoWidth;
-          const scaleY = containerHeight / videoHeight;
+        // Calculate scale to map from video resolution to container size
+        const scaleX = containerWidth / videoWidth;
+        const scaleY = containerHeight / videoHeight;
 
-          // The video has object-fit: cover, which means it might be cropped.
-          // We need to adjust the coordinates based on how it's cropped.
-          const videoRatio = videoWidth / videoHeight;
-          const containerRatio = containerWidth / containerHeight;
+        // The video has object-fit: cover, which means it might be cropped.
+        // We need to adjust the coordinates based on how it's cropped.
+        const videoRatio = videoWidth / videoHeight;
+        const containerRatio = containerWidth / containerHeight;
 
-          let offsetX = 0;
-          let offsetY = 0;
-          let effectiveScale = 1;
+        let offsetX = 0;
+        let offsetY = 0;
+        let effectiveScale = 1;
 
-          if (containerRatio > videoRatio) {
-            // Container is wider than video (video is cropped top/bottom)
-            effectiveScale = containerWidth / videoWidth;
-            offsetY = (containerHeight - (videoHeight * effectiveScale)) / 2;
-          } else {
-            // Container is taller than video (video is cropped left/right)
-            effectiveScale = containerHeight / videoHeight;
-            offsetX = (containerWidth - (videoWidth * effectiveScale)) / 2;
-          }
+        if (containerRatio > videoRatio) {
+          // Container is wider than video (video is cropped top/bottom)
+          effectiveScale = containerWidth / videoWidth;
+          offsetY = (containerHeight - (videoHeight * effectiveScale)) / 2;
+        } else {
+          // Container is taller than video (video is cropped left/right)
+          effectiveScale = containerHeight / videoHeight;
+          offsetX = (containerWidth - (videoWidth * effectiveScale)) / 2;
+        }
 
+        if (faceDetection) {
           // Apply scale and offset
-          let x = (detection.box.x * effectiveScale) + offsetX;
-          let y = (detection.box.y * effectiveScale) + offsetY;
-          let width = detection.box.width * effectiveScale;
-          let height = detection.box.height * effectiveScale;
+          let x = (faceDetection.box.x * effectiveScale) + offsetX;
+          let y = (faceDetection.box.y * effectiveScale) + offsetY;
+          let width = faceDetection.box.width * effectiveScale;
+          let height = faceDetection.box.height * effectiveScale;
 
           // Since the video is mirrored (scale-x-[-1]), we need to flip the X coordinate
           x = containerWidth - x - width;
@@ -151,16 +184,31 @@ const CameraFeed = ({ name, status, id, streamUrl }: { name: string, status: 'ac
         } else {
           setFaceBox(null);
         }
+
+        if (objectDetections) {
+          const scaledObjects = objectDetections
+            .filter(obj => obj.score > 0.45) // Filter low confidence
+            .map(obj => {
+              let x = (obj.bbox[0] * effectiveScale) + offsetX;
+              let y = (obj.bbox[1] * effectiveScale) + offsetY;
+              let width = obj.bbox[2] * effectiveScale;
+              let height = obj.bbox[3] * effectiveScale;
+              x = containerWidth - x - width;
+              return { ...obj, box: { x, y, width, height } };
+            });
+          setObjectBoxes(scaledObjects);
+        }
+
       } catch (e) {
         // Ignore detection errors
       }
 
       if (isWebcamActive) {
-        requestAnimationFrame(detectFace);
+        requestAnimationFrame(detectFrames);
       }
     };
 
-    detectFace();
+    detectFrames();
   };
 
   return (
@@ -197,10 +245,10 @@ const CameraFeed = ({ name, status, id, streamUrl }: { name: string, status: 'ac
                 onPlay={handleVideoPlay}
                 className="w-full h-full object-cover transform scale-x-[-1]" 
               />
-              {/* Dynamic Bounding Box for Webcam */}
+              {/* Dynamic Bounding Box for Webcam (Face) */}
               {faceBox && (
                 <div 
-                  className="absolute border-2 border-green-500 rounded-sm transition-all duration-75 ease-linear"
+                  className="absolute border-2 border-green-500 rounded-sm transition-all duration-75 ease-linear z-20"
                   style={{
                     left: `${faceBox.x}px`,
                     top: `${faceBox.y}px`,
@@ -209,10 +257,27 @@ const CameraFeed = ({ name, status, id, streamUrl }: { name: string, status: 'ac
                   }}
                 >
                   <div className="absolute -top-5 left-0 bg-green-500 text-black text-[10px] px-1 font-bold whitespace-nowrap">
-                    NHÂN VIÊN (99%)
+                    KHUÔN MẶT (99%)
                   </div>
                 </div>
               )}
+              {/* Dynamic Bounding Box for Objects */}
+              {objectBoxes.map((obj, idx) => (
+                <div 
+                  key={idx}
+                  className={`absolute border-2 rounded-sm transition-all duration-75 ease-linear z-10 ${obj.class === 'person' ? 'border-purple-500' : 'border-blue-500'}`}
+                  style={{
+                    left: `${obj.box.x}px`,
+                    top: `${obj.box.y}px`,
+                    width: `${obj.box.width}px`,
+                    height: `${obj.box.height}px`,
+                  }}
+                >
+                  <div className={`absolute -top-5 left-0 text-white text-[10px] px-1 font-bold whitespace-nowrap ${obj.class === 'person' ? 'bg-purple-500' : 'bg-blue-500'}`}>
+                    {translateClass(obj.class)} ({Math.round(obj.score * 100)}%)
+                  </div>
+                </div>
+              ))}
               {!modelsLoaded && (
                 <div className="absolute inset-0 flex items-center justify-center bg-black/50">
                   <span className="text-white text-sm">Đang tải mô hình AI...</span>
