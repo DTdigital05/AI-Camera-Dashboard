@@ -1,4 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+// @ts-ignore
+import * as faceapi from 'face-api.js';
 import { 
   LayoutDashboard, Video, Users, TriangleAlert, Settings, Bell, Search, Activity, Camera, Clock, UserCheck, UserCog, Cctv
 } from 'lucide-react';
@@ -38,69 +40,246 @@ const StatCard = ({ title, value, subtitle, icon: Icon, colorClass }: any) => (
   </div>
 );
 
-const CameraFeed = ({ name, status, id }: { name: string, status: 'active' | 'offline', id: string }) => (
-  <div className="glass-panel overflow-hidden flex flex-col relative group">
-    <div className="absolute top-3 left-3 z-10 flex items-center space-x-2 bg-black/60 backdrop-blur-sm px-2 py-1 rounded text-xs font-mono">
-      <div className={`w-2 h-2 rounded-full ${status === 'active' ? 'bg-red-500 live-indicator' : 'bg-slate-500'}`} />
-      <span>{name}</span>
-    </div>
-    <div className="absolute top-3 right-3 z-10 bg-black/60 backdrop-blur-sm px-2 py-1 rounded text-xs font-mono text-blue-400">
-      AI: ĐANG THEO DÕI
-    </div>
-    
-    {/* Simulated Camera Feed Background */}
-    <div className="relative w-full aspect-video bg-slate-900 flex items-center justify-center overflow-hidden">
-      {status === 'active' ? (
-        <>
-          <div className="absolute inset-0 opacity-20 bg-[url('https://images.unsplash.com/photo-1497366216548-37526070297c?q=80&w=1000&auto=format&fit=crop')] bg-cover bg-center mix-blend-luminosity"></div>
-          {/* Simulated Bounding Boxes */}
-          <div className="absolute border-2 border-green-500 w-24 h-24 top-1/4 left-1/3 rounded-sm">
-            <div className="absolute -top-5 left-0 bg-green-500 text-black text-[10px] px-1 font-bold">ID: 1042 (98%)</div>
-          </div>
-          <div className="absolute border-2 border-blue-500 w-32 h-40 top-1/3 right-1/4 rounded-sm">
-            <div className="absolute -top-5 left-0 bg-blue-500 text-black text-[10px] px-1 font-bold">KHÁCH</div>
-          </div>
-          {/* Scanning line effect */}
-          <div className="absolute top-0 left-0 w-full h-1 bg-blue-500/30 shadow-[0_0_15px_rgba(59,130,246,0.5)] animate-[scan_3s_ease-in-out_infinite]"></div>
-        </>
-      ) : (
-        <div className="text-slate-600 flex flex-col items-center">
-          <Video size={32} className="mb-2 opacity-50" />
-          <span className="text-sm font-mono">MẤT TÍN HIỆU</span>
-        </div>
-      )}
-    </div>
-    
-    <div className="p-3 border-t border-slate-800 bg-slate-900/50 flex justify-between items-center text-xs">
-      <span className="text-slate-400 font-mono">{id}</span>
-      <span className="text-slate-500">{format(new Date(), 'HH:mm:ss')}</span>
-    </div>
-  </div>
-);
+const CameraFeed = ({ name, status, id, streamUrl }: { name: string, status: 'active' | 'offline', id: string, streamUrl?: string }) => {
+  const [isWebcamActive, setIsWebcamActive] = useState(false);
+  const [modelsLoaded, setModelsLoaded] = useState(false);
+  const [faceBox, setFaceBox] = useState<{ x: number, y: number, width: number, height: number } | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
 
-const EventFeed = () => {
-  const [events, setEvents] = useState([
-    { id: 1, type: "attendance", message: "Nguyễn Văn A đã điểm danh", time: new Date(), camera: "CAM-01" },
-    { id: 2, type: "alert", message: "Phát hiện người lạ", time: new Date(Date.now() - 5000), camera: "CAM-03" },
-    { id: 3, type: "behavior", message: "Phát hiện lảng vảng", time: new Date(Date.now() - 15000), camera: "CAM-02" },
-    { id: 4, type: "attendance", message: "Trần Thị B đã điểm danh", time: new Date(Date.now() - 45000), camera: "CAM-01" },
-    { id: 5, type: "attendance", message: "Lê Văn C đã điểm danh", time: new Date(Date.now() - 120000), camera: "CAM-01" },
-  ]);
+  // Load face-api models
+  useEffect(() => {
+    const loadModels = async () => {
+      try {
+        // We use a public CDN for the models to avoid needing to host them
+        const MODEL_URL = 'https://justadudewhohacks.github.io/face-api.js/models';
+        await Promise.all([
+          faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+        ]);
+        setModelsLoaded(true);
+      } catch (e) {
+        console.error("Failed to load face-api models", e);
+      }
+    };
+    loadModels();
+  }, []);
 
   useEffect(() => {
-    // Simulate incoming events
-    const interval = setInterval(() => {
-      if (Math.random() > 0.7) {
-        const newEvent = {
-          id: Date.now(),
-          type: Math.random() > 0.8 ? "alert" : "attendance",
-          message: Math.random() > 0.8 ? "Phát hiện khuôn mặt lạ" : "Nhân viên đã điểm danh",
-          time: new Date(),
-          camera: `CAM-0${Math.floor(Math.random() * 4) + 1}`
-        };
-        setEvents(prev => [newEvent, ...prev].slice(0, 20));
+    let stream: MediaStream | null = null;
+    let detectionInterval: any;
+
+    if (isWebcamActive && status === 'active') {
+      navigator.mediaDevices.getUserMedia({ video: true })
+        .then((s) => {
+          stream = s;
+          if (videoRef.current) {
+            videoRef.current.srcObject = s;
+          }
+        })
+        .catch(err => {
+          console.error("Error accessing webcam:", err);
+          setIsWebcamActive(false);
+          alert("Không thể truy cập Webcam. Vui lòng kiểm tra quyền truy cập.");
+        });
+    }
+
+    return () => {
+      if (stream) {
+        stream.getTracks().forEach(track => track.stop());
       }
-    }, 3000);
+      if (detectionInterval) {
+        clearInterval(detectionInterval);
+      }
+      setFaceBox(null);
+    };
+  }, [isWebcamActive, status]);
+
+  const handleVideoPlay = () => {
+    if (!modelsLoaded || !videoRef.current || !containerRef.current) return;
+
+    const video = videoRef.current;
+    
+    const detectFace = async () => {
+      if (!video || video.paused || video.ended) return;
+      
+      try {
+        const detection = await faceapi.detectSingleFace(
+          video, 
+          new faceapi.TinyFaceDetectorOptions({ inputSize: 160, scoreThreshold: 0.3 })
+        );
+
+        if (detection) {
+          // Get the video element's actual rendered dimensions
+          const videoWidth = video.videoWidth;
+          const videoHeight = video.videoHeight;
+          const containerWidth = video.clientWidth;
+          const containerHeight = video.clientHeight;
+
+          // Calculate scale to map from video resolution to container size
+          const scaleX = containerWidth / videoWidth;
+          const scaleY = containerHeight / videoHeight;
+
+          // The video has object-fit: cover, which means it might be cropped.
+          // We need to adjust the coordinates based on how it's cropped.
+          const videoRatio = videoWidth / videoHeight;
+          const containerRatio = containerWidth / containerHeight;
+
+          let offsetX = 0;
+          let offsetY = 0;
+          let effectiveScale = 1;
+
+          if (containerRatio > videoRatio) {
+            // Container is wider than video (video is cropped top/bottom)
+            effectiveScale = containerWidth / videoWidth;
+            offsetY = (containerHeight - (videoHeight * effectiveScale)) / 2;
+          } else {
+            // Container is taller than video (video is cropped left/right)
+            effectiveScale = containerHeight / videoHeight;
+            offsetX = (containerWidth - (videoWidth * effectiveScale)) / 2;
+          }
+
+          // Apply scale and offset
+          let x = (detection.box.x * effectiveScale) + offsetX;
+          let y = (detection.box.y * effectiveScale) + offsetY;
+          let width = detection.box.width * effectiveScale;
+          let height = detection.box.height * effectiveScale;
+
+          // Since the video is mirrored (scale-x-[-1]), we need to flip the X coordinate
+          x = containerWidth - x - width;
+
+          setFaceBox({ x, y, width, height });
+        } else {
+          setFaceBox(null);
+        }
+      } catch (e) {
+        // Ignore detection errors
+      }
+
+      if (isWebcamActive) {
+        requestAnimationFrame(detectFace);
+      }
+    };
+
+    detectFace();
+  };
+
+  return (
+    <div className="glass-panel overflow-hidden flex flex-col relative group">
+      <div className="absolute top-3 left-3 z-10 flex items-center space-x-2 bg-black/60 backdrop-blur-sm px-2 py-1 rounded text-xs font-mono">
+        <div className={`w-2 h-2 rounded-full ${status === 'active' ? 'bg-red-500 live-indicator' : 'bg-slate-500'}`} />
+        <span>{name}</span>
+      </div>
+      <div className="absolute top-3 right-3 z-10 flex items-center space-x-2">
+        <span className="bg-black/60 backdrop-blur-sm px-2 py-1 rounded text-xs font-mono text-blue-400">
+          AI: ĐANG THEO DÕI
+        </span>
+        {status === 'active' && (
+          <button
+            onClick={() => setIsWebcamActive(!isWebcamActive)}
+            className={`px-2 py-1 rounded text-xs font-medium transition-colors ${isWebcamActive ? 'bg-red-500/80 text-white hover:bg-red-600' : 'bg-blue-500/80 text-white hover:bg-blue-600'}`}
+            title="Dùng Webcam máy tính để test"
+          >
+            {isWebcamActive ? 'Tắt Webcam' : 'Test Webcam'}
+          </button>
+        )}
+      </div>
+      
+      {/* Simulated Camera Feed Background */}
+      <div ref={containerRef} className="relative w-full aspect-video bg-slate-900 flex items-center justify-center overflow-hidden">
+        {status === 'active' ? (
+          isWebcamActive ? (
+            <>
+              <video 
+                ref={videoRef} 
+                autoPlay 
+                playsInline 
+                muted 
+                onPlay={handleVideoPlay}
+                className="w-full h-full object-cover transform scale-x-[-1]" 
+              />
+              {/* Dynamic Bounding Box for Webcam */}
+              {faceBox && (
+                <div 
+                  className="absolute border-2 border-green-500 rounded-sm transition-all duration-75 ease-linear"
+                  style={{
+                    left: `${faceBox.x}px`,
+                    top: `${faceBox.y}px`,
+                    width: `${faceBox.width}px`,
+                    height: `${faceBox.height}px`,
+                  }}
+                >
+                  <div className="absolute -top-5 left-0 bg-green-500 text-black text-[10px] px-1 font-bold whitespace-nowrap">
+                    NHÂN VIÊN (99%)
+                  </div>
+                </div>
+              )}
+              {!modelsLoaded && (
+                <div className="absolute inset-0 flex items-center justify-center bg-black/50">
+                  <span className="text-white text-sm">Đang tải mô hình AI...</span>
+                </div>
+              )}
+            </>
+          ) : streamUrl ? (
+            <img 
+              src={streamUrl} 
+              alt={`Camera ${id}`} 
+              className="w-full h-full object-cover" 
+              onError={(e) => {
+                // Hide broken image if python server is not running
+                e.currentTarget.style.display = 'none';
+              }} 
+            />
+          ) : (
+            <>
+              <div className="absolute inset-0 opacity-20 bg-[url('https://images.unsplash.com/photo-1497366216548-37526070297c?q=80&w=1000&auto=format&fit=crop')] bg-cover bg-center mix-blend-luminosity"></div>
+              {/* Simulated Bounding Boxes */}
+              <div className="absolute border-2 border-green-500 w-24 h-24 top-1/4 left-1/3 rounded-sm">
+                <div className="absolute -top-5 left-0 bg-green-500 text-black text-[10px] px-1 font-bold">ID: 1042 (98%)</div>
+              </div>
+              <div className="absolute border-2 border-blue-500 w-32 h-40 top-1/3 right-1/4 rounded-sm">
+                <div className="absolute -top-5 left-0 bg-blue-500 text-black text-[10px] px-1 font-bold">KHÁCH</div>
+              </div>
+              {/* Scanning line effect */}
+              <div className="absolute top-0 left-0 w-full h-1 bg-blue-500/30 shadow-[0_0_15px_rgba(59,130,246,0.5)] animate-[scan_3s_ease-in-out_infinite]"></div>
+            </>
+          )
+        ) : (
+          <div className="text-slate-600 flex flex-col items-center">
+            <Video size={32} className="mb-2 opacity-50" />
+            <span className="text-sm font-mono">MẤT TÍN HIỆU</span>
+          </div>
+        )}
+      </div>
+      
+      <div className="p-3 border-t border-slate-800 bg-slate-900/50 flex justify-between items-center text-xs">
+        <span className="text-slate-400 font-mono">{id}</span>
+        <span className="text-slate-500">{format(new Date(), 'HH:mm:ss')}</span>
+      </div>
+    </div>
+  );
+};
+
+const EventFeed = () => {
+  const [events, setEvents] = useState<any[]>([]);
+
+  useEffect(() => {
+    const fetchEvents = async () => {
+      try {
+        const response = await fetch('/api/events');
+        if (response.ok) {
+          const data = await response.json();
+          setEvents(data);
+        }
+      } catch (error) {
+        console.error("Lỗi khi tải sự kiện:", error);
+      }
+    };
+
+    // Tải lần đầu
+    fetchEvents();
+
+    // Polling mỗi 2 giây để lấy sự kiện mới từ Python AI Core
+    const interval = setInterval(fetchEvents, 2000);
     return () => clearInterval(interval);
   }, []);
 
@@ -132,7 +311,7 @@ const EventFeed = () => {
               <p className="text-sm text-slate-200 truncate">{event.message}</p>
               <div className="flex items-center justify-between mt-1">
                 <span className="text-[10px] text-slate-500 font-mono">{event.camera}</span>
-                <span className="text-[10px] text-slate-500">{format(event.time, 'HH:mm:ss')}</span>
+                <span className="text-[10px] text-slate-500">{format(new Date(event.time), 'HH:mm:ss')}</span>
               </div>
             </div>
           </div>
@@ -258,7 +437,7 @@ export default function App() {
                     <button className="text-sm text-blue-400 hover:text-blue-300">Xem tất cả</button>
                   </div>
                   <div className="grid grid-cols-2 gap-4 flex-1">
-                    <CameraFeed name="Cổng chính" status="active" id="CAM-01" />
+                    <CameraFeed name="Cổng chính" status="active" id="CAM-01" streamUrl="http://localhost:5000/video_feed/CAM-01" />
                     <CameraFeed name="Sảnh chính" status="active" id="CAM-02" />
                     <CameraFeed name="Cửa sau" status="active" id="CAM-03" />
                     <CameraFeed name="Bãi xe" status="active" id="CAM-04" />

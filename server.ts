@@ -8,6 +8,11 @@ async function startServer() {
 
   app.use(express.json());
 
+  // In-memory database for events
+  let events = [
+    { id: 1, type: "attendance", message: "Hệ thống đã sẵn sàng chờ kết nối AI...", time: new Date().toISOString(), camera: "SYSTEM" },
+  ];
+
   // Mock API Routes for the Python AI Core to communicate with
   app.get("/api/stats", (req, res) => {
     res.json({
@@ -17,12 +22,29 @@ async function startServer() {
     });
   });
 
+  // Get events for the frontend
   app.get("/api/events", (req, res) => {
-    res.json([
-      { id: 1, type: "attendance", message: "Nguyễn Văn A checked in", time: new Date().toISOString(), camera: "CAM-01" },
-      { id: 2, type: "alert", message: "Unauthorized person detected", time: new Date(Date.now() - 5000).toISOString(), camera: "CAM-03" },
-      { id: 3, type: "behavior", message: "Loitering detected", time: new Date(Date.now() - 15000).toISOString(), camera: "CAM-02" },
-    ]);
+    res.json(events);
+  });
+
+  // Receive events from Python AI Core
+  app.post("/api/events", (req, res) => {
+    const newEvent = {
+      id: Date.now(),
+      type: req.body.type || "alert",
+      message: req.body.message || "Sự kiện không xác định",
+      time: req.body.time || new Date().toISOString(),
+      camera: req.body.camera || "Unknown"
+    };
+    
+    // Add to beginning of array, keep only last 50 events
+    events.unshift(newEvent);
+    if (events.length > 50) {
+      events.pop();
+    }
+    
+    console.log(`[AI Event Received] ${newEvent.camera}: ${newEvent.message}`);
+    res.status(201).json({ success: true, event: newEvent });
   });
 
   // Vite middleware for development
